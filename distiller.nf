@@ -560,20 +560,99 @@ process merge_dedup_splitbam {
             --output \
                 >( pairtools split \
                     --output-pairs ${library}.${ASSEMBLY_NAME}.nodups.pairs.gz \
-                    --output-sam ${library}.${ASSEMBLY_NAME}.nodups.bam \
+                    --output-sam ${library}.${ASSEMBLY_NAME}.nodups.raw.sam \
                  ) \
             --output-unmapped \
                 >( pairtools split \
                     --output-pairs ${library}.${ASSEMBLY_NAME}.unmapped.pairs.gz \
-                    --output-sam ${library}.${ASSEMBLY_NAME}.unmapped.bam \
+                    --output-sam ${library}.${ASSEMBLY_NAME}.unmapped.raw.sam \
                  ) \
             --output-dups \
                 >( pairtools split \
                     --output-pairs ${library}.${ASSEMBLY_NAME}.dups.pairs.gz \
-                    --output-sam ${library}.${ASSEMBLY_NAME}.dups.bam \
+                    --output-sam ${library}.${ASSEMBLY_NAME}.dups.raw.sam \
                  ) \
             --output-stats ${library}.${ASSEMBLY_NAME}.dedup.stats \
             | cat
+
+        python - <<'PYFIX'
+from pathlib import Path
+import sys
+
+NL = chr(10)
+TAB = chr(9)
+
+pairs = [
+    ("${library}.${ASSEMBLY_NAME}.nodups.raw.sam",   "${library}.${ASSEMBLY_NAME}.nodups.clean.sam"),
+    ("${library}.${ASSEMBLY_NAME}.unmapped.raw.sam", "${library}.${ASSEMBLY_NAME}.unmapped.clean.sam"),
+    ("${library}.${ASSEMBLY_NAME}.dups.raw.sam",     "${library}.${ASSEMBLY_NAME}.dups.clean.sam"),
+]
+
+for inp_name, out_name in pairs:
+    inp = Path(inp_name)
+    out = Path(out_name)
+
+    with inp.open() as f, out.open("w") as g:
+        for line_no, line in enumerate(f, start=1):
+            line = line.rstrip(NL)
+
+            if line.startswith("@"):
+                g.write(line + NL)
+                continue
+
+            fields = line.split(TAB)
+
+            if len(fields) < 11:
+                g.write(line + NL)
+                continue
+
+            if fields[0].startswith('"'):
+                fields[0] = fields[0][1:]
+
+            if fields[-1].endswith('"'):
+                fields[-1] = fields[-1][:-1]
+
+            if fields[9] != "*" and fields[10] != "*" and len(fields[9]) != len(fields[10]):
+                if '""' in fields[10]:
+                    fields[10] = fields[10].replace('""', '"')
+
+            if fields[9] != "*" and fields[10] != "*" and len(fields[9]) != len(fields[10]):
+                print(f"BAD_AFTER_FIX file={inp_name} line={line_no}", file=sys.stderr)
+                print(f"READ_ID={fields[0]}", file=sys.stderr)
+                print(f"SEQ_LEN={len(fields[9])}", file=sys.stderr)
+                print(f"QUAL_LEN={len(fields[10])}", file=sys.stderr)
+                print(TAB.join(fields), file=sys.stderr)
+                sys.exit(1)
+
+            g.write(TAB.join(fields) + NL)
+PYFIX
+
+        for sam in ${library}.${ASSEMBLY_NAME}.nodups.clean.sam ${library}.${ASSEMBLY_NAME}.unmapped.clean.sam ${library}.${ASSEMBLY_NAME}.dups.clean.sam; do
+            awk 'BEGIN{FS="\\t"} !/^@/ && \$10!="*" && \$11!="*" && length(\$10)!=length(\$11) {
+                print "BAD_FILE=" FILENAME
+                print "BAD_LINE=" NR
+                print "READ_ID=" \$1
+                print "SEQ_LEN=" length(\$10)
+                print "QUAL_LEN=" length(\$11)
+                print \$0
+                exit 1
+            }' "\$sam"
+        done
+
+        samtools view -bS ${library}.${ASSEMBLY_NAME}.nodups.clean.sam   > ${library}.${ASSEMBLY_NAME}.nodups.bam
+        samtools view -bS ${library}.${ASSEMBLY_NAME}.unmapped.clean.sam > ${library}.${ASSEMBLY_NAME}.unmapped.bam
+        samtools view -bS ${library}.${ASSEMBLY_NAME}.dups.clean.sam     > ${library}.${ASSEMBLY_NAME}.dups.bam
+
+        samtools quickcheck -v ${library}.${ASSEMBLY_NAME}.nodups.bam
+        samtools quickcheck -v ${library}.${ASSEMBLY_NAME}.unmapped.bam
+        samtools quickcheck -v ${library}.${ASSEMBLY_NAME}.dups.bam
+
+        rm -f ${library}.${ASSEMBLY_NAME}.nodups.raw.sam \
+              ${library}.${ASSEMBLY_NAME}.unmapped.raw.sam \
+              ${library}.${ASSEMBLY_NAME}.dups.raw.sam \
+              ${library}.${ASSEMBLY_NAME}.nodups.clean.sam \
+              ${library}.${ASSEMBLY_NAME}.unmapped.clean.sam \
+              ${library}.${ASSEMBLY_NAME}.dups.clean.sam
 
         rm -rf \$TASK_TMP_DIR
         pairix ${library}.${ASSEMBLY_NAME}.nodups.pairs.gz
@@ -591,11 +670,10 @@ process merge_dedup_splitbam {
             --output-stats ${library}.${ASSEMBLY_NAME}.dedup.stats \
             | cat
 
-        touch ${library}.${ASSEMBLY_NAME}.unmapped.bam
-        touch ${library}.${ASSEMBLY_NAME}.nodups.bam
-        touch ${library}.${ASSEMBLY_NAME}.dups.bam
-
         rm -rf \$TASK_TMP_DIR
+        touch ${library}.${ASSEMBLY_NAME}.nodups.bam
+        touch ${library}.${ASSEMBLY_NAME}.unmapped.bam
+        touch ${library}.${ASSEMBLY_NAME}.dups.bam
         pairix ${library}.${ASSEMBLY_NAME}.nodups.pairs.gz
         """
 }
